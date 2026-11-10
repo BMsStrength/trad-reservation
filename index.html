@@ -594,11 +594,16 @@
             <option>70代以上</option>
           </select>
         </div>
+        <!-- ペア体験トレーニングがカートにある時だけ表示（2026-11-10） -->
+        <div class="form-group" id="pairTrialExtra" style="display:none;">
+          <label class="form-label">ご一緒に受ける方のお名前<span class="required">必須</span></label>
+          <input class="form-input" type="text" id="inputPartnerName" placeholder="例：山田 花子" autocomplete="off">
+        </div>
       </div>
 
       <!-- 火曜レディースの体験トレーニングがカートにあるときだけ出す（必須） -->
       <div id="ladiesConfirmBox" class="form-group ladies-confirm" style="display:none;">
-        <label><input type="checkbox" id="inputLadiesConfirm"> 女性の方です<span class="required">必須</span></label>
+        <label><input type="checkbox" id="inputLadiesConfirm"> <span id="ladiesConfirmLabel">女性の方です</span><span class="required">必須</span></label>
         <div class="ladies-confirm-note">火曜日は女性の方専用日です。女性以外の方と分かった場合は、返金のうえご利用をお断りします。</div>
       </div>
 
@@ -881,7 +886,8 @@
         { name: 'パーソナルトレーニング', duration: 60 },
         { name: 'ペアトレーニング', duration: 60 },
         { name: 'メンテナンス', duration: 30, no_tuesday_ladies: true },
-        { name: '体験トレーニング', duration: 90, trial: true, price: 2750 }
+        { name: '体験トレーニング', duration: 90, trial: true, price: 2750 },
+        { name: 'ペア体験トレーニング', duration: 90, trial: true, price: 5500, pair: true }
       ],
       closed_day: 2, buffer_min: 10, daily_max_reservations: 10, bookable_until: null
     };
@@ -1036,6 +1042,16 @@
     function cartHasTaiken() {
       return cart.some(function(c) { return isTrialMenu(c.menu); });
     }
+    // ペアの体験か（同伴の方のお名前を聞く。メニュー定義の trial と pair の両方で判定）
+    function isPairTrialMenu(name) {
+      for (var i = 0; i < state.menus.length; i++) {
+        if (state.menus[i].name === name) return !!(state.menus[i].trial && state.menus[i].pair);
+      }
+      return name === 'ペア体験トレーニング';
+    }
+    function cartHasPairTrial() {
+      return cart.some(function(c) { return isPairTrialMenu(c.menu); });
+    }
     // カート内の事前決済の合計金額（0なら決済なし）
     function cartPrepayTotal() {
       var total = 0;
@@ -1054,6 +1070,8 @@
       var head = [];
       if (p) head.push('【目的】' + p);
       if (a) head.push('【年代】' + a);
+      var pn = cartHasPairTrial() ? document.getElementById('inputPartnerName').value.trim() : '';
+      if (pn) head.push('【ご一緒の方】' + pn);
       if (!head.length) return notes;
       return head.join('／') + (notes ? '\n' + notes : '');
     }
@@ -1063,7 +1081,10 @@
       if (step === 3) {
         // 体験トレーニングがカートにある時だけ目的・年代の入力欄を表示
         document.getElementById('taikenExtra').style.display = cartHasTaiken() ? '' : 'none';
+        document.getElementById('pairTrialExtra').style.display = cartHasPairTrial() ? '' : 'none';
         document.getElementById('ladiesConfirmBox').style.display = cartNeedsLadiesConfirm() ? '' : 'none';
+        document.getElementById('ladiesConfirmLabel').textContent =
+          cart.some(function(c) { return needsLadiesConfirm(c) && isPairTrialMenu(c.menu); }) ? 'お二人とも女性の方です' : '女性の方です';
         // 事前決済のあるメニューがあるときだけ同意欄を出す（金額もここで入れる）
         var prepay = cartPrepayTotal();
         document.getElementById('prepayConfirmBox').style.display = prepay > 0 ? '' : 'none';
@@ -1077,6 +1098,9 @@
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showError('メールアドレスの形式が正しくありません。'); return; }
         if (cartHasTaiken() && (!document.getElementById('inputPurpose').value || !document.getElementById('inputAgeGroup').value)) {
           showError('トレーニングの目的と年代を選択してください。'); return;
+        }
+        if (cartHasPairTrial() && !document.getElementById('inputPartnerName').value.trim()) {
+          showError('ペア体験トレーニングは、ご一緒に受ける方のお名前を入力してください。'); return;
         }
         if (cartNeedsLadiesConfirm() && !document.getElementById('inputLadiesConfirm').checked) {
           showError('火曜日は女性の方専用日です。体験トレーニングをお申し込みの方は「女性の方です」にチェックを入れてください。'); return;
