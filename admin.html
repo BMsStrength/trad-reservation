@@ -326,6 +326,30 @@
           <div class="modal-title">予約詳細</div>
           <div id="detailContent"></div>
           <button class="btn btn-outline btn-sm" id="detResendBtn" onclick="resendFromDetail()" style="margin-top:6px;">確認メールを再送</button>
+          <div id="detPaySection" style="display:none;">
+            <hr style="margin:16px 0;border:none;border-top:1px solid var(--gray-200);">
+            <div class="modal-title" style="font-size:14px;">お支払いの状態を変える</div>
+            <div style="font-size:12px;color:var(--gray-500);margin:-6px 0 8px;">店頭（現金・Square端末）や銀行振込で受け取ったときに。記録を変えるだけで、Squareの返金やお客様へのメールは行いません。</div>
+            <div class="form-row">
+              <div class="form-group"><label class="form-label">状態</label>
+                <select class="form-select" id="detPayStatus" onchange="onDetPayStatusChange()">
+                  <option value="unpaid">未入金</option>
+                  <option value="paid">入金済</option>
+                  <option value="refunded">返金済</option>
+                </select>
+              </div>
+              <div class="form-group" id="detPayMethodWrap"><label class="form-label">受け取り方法</label>
+                <select class="form-select" id="detPayMethod">
+                  <option value="当日店頭（現金）">当日店頭（現金）</option>
+                  <option value="当日店頭（カード・Square端末）">当日店頭（カード・Square端末）</option>
+                  <option value="銀行振込">銀行振込</option>
+                  <option value="その他">その他</option>
+                </select>
+              </div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="submitDetailPayStatus()" style="margin-bottom:4px;">お支払いの状態を保存</button>
+          </div>
+
           <hr style="margin:16px 0;border:none;border-top:1px solid var(--gray-200);">
 
           <div class="modal-title" style="font-size:14px;">氏名・連絡先を直す</div>
@@ -998,7 +1022,7 @@
     // 1件だけの操作でも、Googleカレンダーの予定作成・削除を伴うものは
     // GASの起動 + カレンダーAPI + 顧客登録 + メール送信で15秒を超えることがある。
     // 15秒で切ると「カレンダーには予定ができているのに、画面は失敗扱い」になるため延長する。
-    var CALENDAR_ACTIONS = { adminCreateReservation: 1, adminCancelReservation: 1, adminChangeReservation: 1, adminSyncCalendar: 1, adminUpdateReservationContact: 1, adminChangeReservationMenu: 1 };
+    var CALENDAR_ACTIONS = { adminCreateReservation: 1, adminCancelReservation: 1, adminChangeReservation: 1, adminSyncCalendar: 1, adminUpdateReservationContact: 1, adminChangeReservationMenu: 1, adminUpdatePaymentStatus: 1 };
     function apiPost(body) {
       body.adminToken = adminToken;
       var timeoutMs = HEAVY_ACTIONS[body.action] ? 180000 : (CALENDAR_ACTIONS[body.action] ? 90000 : 15000);
@@ -1401,6 +1425,17 @@
       // メニュー変更欄＝今のメニューを選んでおく（体験はサーバー側で断る）
       document.getElementById('detChangeMenu').value = r.menu || '';
 
+      // お支払いの状態＝事前決済の対象（payment_status がある予約）のときだけ出す
+      var paySec = document.getElementById('detPaySection');
+      if (payStatus) {
+        paySec.style.display = '';
+        document.getElementById('detPayStatus').value = (payStatus === 'paid' || payStatus === 'refunded') ? payStatus : 'unpaid';
+        document.getElementById('detPayMethod').value = '当日店頭（現金）';
+        onDetPayStatusChange();
+      } else {
+        paySec.style.display = 'none';
+      }
+
       document.getElementById('detailModal').classList.add('show');
     }
 
@@ -1509,6 +1544,56 @@
           if (data && data.calendar_updated === false) {
             alert('予約の氏名は直りましたが、カレンダーの予定が見つからなかったため予定名は変わっていません。');
           }
+        }
+        closeModal('detailModal');
+        clearDashCache();
+        loadDashboard(true);
+        var resvPanel = document.getElementById('panel-reservations');
+        if (resvPanel && resvPanel.classList.contains('active')) loadReservations();
+      });
+    }
+
+    /** 「入金済」を選んだときだけ受け取り方法を出す */
+    function onDetPayStatusChange() {
+      var st = document.getElementById('detPayStatus').value;
+      document.getElementById('detPayMethodWrap').style.visibility = (st === 'paid') ? 'visible' : 'hidden';
+    }
+
+    /**
+     * 体験料金の支払い状態を手で変える（2026-11-14）
+     * 🚨 返事が来るまで「変更しました」とは言わない（[[optimistic-ui-no-false-success]]）。
+     */
+    function submitDetailPayStatus() {
+      var r = currentDetailResv;
+      if (!r) { alert('予約を選び直してください'); return; }
+      var cur = String(r.payment_status || '').trim();
+      var st = document.getElementById('detPayStatus').value;
+      var method = st === 'paid' ? document.getElementById('detPayMethod').value : '';
+      if (st === cur) { alert('状態が同じです'); return; }
+
+      var label = { unpaid: '未入金', paid: '入金済', refunded: '返金済' };
+      var msg = r.customer_name + ' 様\n' + r.date + ' ' + fmtTimeSafe(r.start_time) + '\n' +
+        'お支払い「' + (label[cur] || cur) + '」→「' + label[st] + (method ? '（' + method + '）' : '') + '」にします';
+      if (st === 'refunded') msg += '\n\n※ Squareでの返金はここでは行いません。返金はSquareの管理画面で行ってください。';
+      if (st === 'unpaid' && cur === 'paid') msg += '\n\n※ 決済リンクで実際に支払われていた場合は、30分以内の自動取り込みで入金済に戻ります。';
+      if (!confirm(msg)) return;
+
+      var btn = event && event.target ? event.target : null;
+      if (btn) { btn.disabled = true; btn.textContent = '保存しています…'; }
+
+      apiPost({
+        action: 'adminUpdatePaymentStatus',
+        id: r.id,
+        status: st,
+        method: method
+      }).then(function(data) {
+        if (btn) { btn.disabled = false; btn.textContent = 'お支払いの状態を保存'; }
+        if (data && data.error && !data.unconfirmed) { alert('保存できませんでした: ' + data.error); return; }
+        if (data && data.unconfirmed) {
+          // 応答が届かなかっただけで、サーバー側は処理を終えていることがある（[[write-timeout-not-failure]]）
+          toast('応答が確認できませんでした。最新の状態を取り直します');
+        } else {
+          toast('お支払いを「' + label[st] + '」にしました');
         }
         closeModal('detailModal');
         clearDashCache();
