@@ -75,6 +75,8 @@
     .resv-date { font-size:15px; font-weight:700; }
     .resv-menu { font-size:13px; color:var(--gray-600); margin-top:2px; }
     .resv-actions { display:flex; gap:8px; margin-top:10px; }
+    .resv-busy { display:flex; align-items:center; gap:10px; margin-top:10px; padding:10px 12px; background:var(--brand-blue-pale); color:var(--brand-blue); border-radius:var(--radius-sm); font-size:13px; line-height:1.5; }
+    .resv-busy .spinner { width:18px; height:18px; border-width:2px; margin:0; flex-shrink:0; }
     .resv-note { font-size:11px; color:var(--gray-500); margin-top:8px; }
     .badge-recurring {
       display:inline-block; font-size:10px; font-weight:700; padding:2px 8px; border-radius:10px;
@@ -161,6 +163,7 @@
     var API_RETRY_MAX = 2;
     var SESSION_KEY = 'trad_mypage_session';
     var CACHE_KEY = 'trad_mypage_cache';
+    var DIRTY_KEY = 'trad_mypage_dirty'; // 予約管理ページ(manage.html)で変更・キャンセルした印
 
     var lastSyncAt = 0; // このデータをサーバーから受け取った時刻（ms）
 
@@ -234,7 +237,12 @@
             return;
           }
           var session = localStorage.getItem(SESSION_KEY);
-          if (session) {
+          var dirty = null;
+          try { dirty = localStorage.getItem(DIRTY_KEY); localStorage.removeItem(DIRTY_KEY); } catch (e) {}
+          if (session && dirty) {
+            // 予約管理ページで変更・キャンセルした直後は、前回の一覧（古い日時）を出さずに取り直す
+            loadData(session, false, true);
+          } else if (session) {
             // 前回の内容を即表示し、裏で最新に更新（体感速度対策）
             var cached = readCache();
             if (cached) {
@@ -365,10 +373,17 @@
      */
     function loadData(sessionToken, silent, force, done) {
       if (!silent) showLoading();
+      var seqAtStart = actionSeq;
       var body = { action: 'mypageGetData', sessionToken: sessionToken };
       if (force) body.force = true;
       var reqOpts = { timeoutMs: 45000, retryMax: 1 };
       gasPost(body, function(err, data) {
+        // 🚨 2026-12-04: キャンセル中に、開いたときの裏の読み込みが返ってくると
+        // 画面が「キャンセル前の一覧」に戻り、押したのに効いていないように見えていた。
+        // 操作中・操作の前に出発した裏の読み込みの結果は使わない（操作のあとで取り直す）。
+        if (silent && !done && (actionBusy || actionSeq !== seqAtStart)) {
+          return;
+        }
         if (err || !data) {
           if (done) { done(err || new Error('no data')); return; }
           if (silent) { resetRefreshBtn('最新の情報を取得できませんでした。'); return; } // キャッシュ表示中なら静かに諦める
@@ -411,6 +426,7 @@
 
     /** 「最新に更新」ボタン */
     function doRefresh() {
+      flashMsg = null;
       var session = localStorage.getItem(SESSION_KEY);
       if (!session) { doLogin(); return; }
       var btn = document.getElementById('refreshBtn');
@@ -445,6 +461,9 @@
       var html = '';
       html += '<div class="greeting">' + esc(data.member.display_name) + ' さん' +
         '<small>マイページへようこそ</small></div>';
+      if (flashMsg) {
+        html += '<div class="msg ' + (flashMsg.cls || 'msg-success') + '">' + esc(flashMsg.text) + '</div>';
+      }
 
       // 最終更新の表示＋手動更新ボタン
       var infoCls = 'sync-info' + (justRefreshed ? ' ok' : '');
@@ -484,7 +503,7 @@
           if (r.is_calendar) {
             html += '<div class="resv-note">この予約の変更・キャンセルはジムに直接ご連絡ください。</div>';
           } else if (r.can_modify && r.cancel_token) {
-            html += '<div class="resv-actions">' +
+            html += '<div class="resv-actions" data-idx="' + idx + '">' +
               '<button class="btn btn-outline" onclick="goChange(' + idx + ')">日時を変更</button>' +
               '<button class="btn btn-outline-danger" onclick="doCancel(' + idx + ')">キャンセル</button>' +
             '</div>' +
@@ -574,27 +593,82 @@
       window.location.href = 'manage.html?token=' + encodeURIComponent(r.cancel_token);
     }
 
+    // 操作中フラグ（キャンセル中に裏の読み込みで画面が戻らないようにする）
+    var actionBusy = false;
+    var actionSeq = 0;      // 操作のたびに増える。操作の前に出発した裏の読み込みを見分ける
+    var flashMsg = null;    // 一覧の上に1回だけ出すお知らせ
+
+    function setActionButtonsDisabled(disabled) {
+      var btns = document.querySelectorAll('.resv-actions button, #refreshBtn');
+      for (var i = 0; i < btns.length; i++) btns[i].disabled = disabled;
+    }
+
     function doCancel(idx) {
+      if (actionBusy) return;
       var r = currentData.upcoming[idx];
       if (!r || !r.cancel_token) return;
-      var cancelMsg = fmtDateJa(r.date) + ' ' + r.start_time + ' の予約をキャンセルしますか？';
+      var label = fmtDateJa(r.date) + ' ' + r.start_time;
+      var cancelMsg = label + ' の予約をキャンセルしますか？';
       if (r.is_recurring) cancelMsg += '\n（この回のみのキャンセルです。以降の繰り返しのご予約はそのまま残ります）';
       if (!confirm(cancelMsg)) return;
 
-      showLoading('キャンセルしています...');
+      actionBusy = true;
+      actionSeq++;
+      flashMsg = null;
+      // 画面全体を消さず、その予約の場所に「キャンセルしています」を出す。
+      // 2026-12-04: 以前は画面全体がくるくるになり、そのあと一覧の取り直しでもう一度くるくるになるので、
+      // 合わせて数十秒「何が起きているか分からない」状態になっていた。
+      setActionButtonsDisabled(true);
+      var box = document.querySelector('.resv-actions[data-idx="' + idx + '"]');
+      if (box) {
+        box.outerHTML = '<div class="resv-busy"><div class="spinner"></div>' +
+          '<div>キャンセルしています…<br>10秒ほどかかることがあります。このままお待ちください。</div></div>';
+      }
+
+      var session = localStorage.getItem(SESSION_KEY);
       gasPost({ action: 'cancelReservation', token: r.cancel_token }, function(err, data, timedOut) {
-        if (timedOut) {
-          alert('通信がタイムアウトしました。キャンセルが完了している場合はキャンセル完了メールが届いています。最新の予約状況を確認します。');
-          loadData(localStorage.getItem(SESSION_KEY));
+        actionBusy = false;
+        if (!err && data && data.success) {
+          // サーバーが「キャンセルした」と返したので、一覧から外して完了を伝える
+          currentData.upcoming = (currentData.upcoming || []).filter(function(x) { return x !== r; });
+          writeCache(currentData);
+          flashMsg = { cls: 'msg-success', text: label + ' のご予約をキャンセルしました。キャンセル完了のメールをお送りしています。' };
+          renderMyPage(currentData);
+          loadData(session, true); // 回数券などは裏で取り直す（画面はそのまま）
           return;
         }
-        if (err || !data) { showError('接続エラーが発生しました。', function() { loadData(localStorage.getItem(SESSION_KEY)); }); return; }
-        if (data.error) {
-          alert(data.error);
+        if (!err && data && data.error) {
+          flashMsg = { cls: 'msg-error', text: data.error };
+          renderMyPage(currentData);
+          loadData(session, true, true); // すでにキャンセル済みなどのとき、最新の状態に揃える
+          return;
         }
-        loadData(localStorage.getItem(SESSION_KEY));
+        // 返事を受け取れなかった（タイムアウト・通信エラー）。キャンセルは済んでいる可能性がある。
+        // 失敗と決めつけず、最新の状態を取り直して見せる（書き込みはやり直さない）。
+        flashMsg = { cls: 'msg-info', text: (timedOut ? '通信に時間がかかっています。' : '通信が途切れました。') +
+          'キャンセルが済んでいれば、キャンセル完了のメールが届きます。いまの予約の状況を確認しています…' };
+        renderMyPage(currentData);
+        setActionButtonsDisabled(true);
+        loadData(session, true, true, function(e2) {
+          flashMsg = e2
+            ? { cls: 'msg-error', text: '予約の状況を確認できませんでした。メールが届いていない場合は、少し時間をおいて「最新に更新」を押してご確認ください。' }
+            : { cls: 'msg-info', text: '最新の予約の状況を表示しています。キャンセルした予約が残っている場合は、もう一度お試しください。' };
+          renderMyPage(currentData);
+        });
       }, { timeoutMs: 60000, retryMax: 0 });
     }
+
+    // 予約管理ページで変更・キャンセルしてから「戻る」で帰ってきたとき、
+    // ブラウザが前の画面をそのまま見せる（古い一覧のまま）ので取り直す。
+    window.addEventListener('pageshow', function(ev) {
+      var dirty = null;
+      try { dirty = localStorage.getItem(DIRTY_KEY); } catch (e) {}
+      if (!dirty) return;
+      try { localStorage.removeItem(DIRTY_KEY); } catch (e) {}
+      if (!ev.persisted) return; // 普通に開き直したときは boot() が取り直す
+      var session = localStorage.getItem(SESSION_KEY);
+      if (session) loadData(session, false, true);
+    });
 
     boot();
   </script>

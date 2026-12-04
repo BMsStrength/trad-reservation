@@ -81,6 +81,9 @@
     .spinner { width:32px; height:32px; border:3px solid var(--gray-200); border-top-color:var(--brand-blue); border-radius:50%; animation:spin 0.8s linear infinite; margin:0 auto 12px; }
     @keyframes spin { to { transform:rotate(360deg); } }
 
+    .busy-overlay { position:fixed; inset:0; background:rgba(255,255,255,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:100; padding:24px; text-align:center; color:var(--gray-700); font-size:14px; line-height:1.7; }
+    .slot-note { font-size:12px; color:var(--gray-500); margin-top:6px; line-height:1.6; }
+    .slot-note.err { color:var(--danger); }
     .recurring-note { background:#FFF3E0; color:#E65100; padding:12px 16px; border-radius:var(--radius-sm); font-size:13px; margin-bottom:16px; }
   </style>
 </head>
@@ -162,7 +165,9 @@
     function loadReservation() {
       gasGet({ action: 'getReservation', token: token }, function(err, data) {
         if (err || !data) {
-          document.getElementById('content').innerHTML = '<div class="msg msg-error">接続エラーが発生しました。</div>';
+          document.getElementById('content').innerHTML =
+            '<div class="msg msg-error">予約情報を読み込めませんでした。通信状況をご確認のうえ、もう一度お試しください。</div>' +
+            '<button class="btn btn-outline" onclick="retryLoad()">もう一度読み込む</button>';
           return;
         }
         if (data.error) {
@@ -171,6 +176,46 @@
         }
         renderReservation(data.reservation);
       });
+    }
+
+    function retryLoad() {
+      document.getElementById('content').innerHTML =
+        '<div class="loading"><div class="spinner"></div>予約情報を読み込んでいます...</div>';
+      loadReservation();
+    }
+
+    // 処理中は画面全体を覆って、何をしているかと目安の時間を出す（2026-12-04）。
+    // 以前はボタンの文字が「変更中...」に変わるだけで、10秒以上なにも起きないように見えていた。
+    function showBusy(text) {
+      hideBusy();
+      var d = document.createElement('div');
+      d.className = 'busy-overlay';
+      d.id = 'busyOverlay';
+      d.innerHTML = '<div class="spinner"></div><div>' + text + '</div>';
+      document.body.appendChild(d);
+    }
+    function hideBusy() {
+      var d = document.getElementById('busyOverlay');
+      if (d) d.parentNode.removeChild(d);
+    }
+    // マイページに「予約が変わったので一覧を取り直して」と伝える（同じサイトの保存領域を使う）
+    function markMypageDirty() {
+      try {
+        localStorage.setItem('trad_mypage_dirty', String(Date.now()));
+        localStorage.removeItem('trad_mypage_cache');
+      } catch (e) {}
+    }
+    function doneHtml(title, sub) {
+      return '<div class="msg msg-success">' + title + '</div>' +
+        '<p style="text-align:center;margin-top:12px;color:var(--gray-600);font-size:14px;">' + sub + '</p>' +
+        (history.length > 1
+          ? '<button class="btn btn-outline" style="margin-top:16px;" onclick="history.back()">マイページに戻る</button>'
+          : '');
+    }
+    function tomorrowStr() {
+      var d = new Date();
+      d.setDate(d.getDate() + 1);
+      return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
     }
 
     function renderReservation(r) {
@@ -198,13 +243,14 @@
           '<div class="card-title">予約を変更する</div>' +
           '<div style="margin-bottom:12px;">' +
             '<label style="font-size:13px;font-weight:600;display:block;margin-bottom:4px;">新しい日付</label>' +
-            '<input type="date" id="changeDateInput" style="width:100%;padding:10px;border:1px solid #e0e0e0;border-radius:8px;font-size:14px;" onchange="loadChangeSlots()">' +
+            '<input type="date" id="changeDateInput" style="width:100%;padding:10px;border:1px solid #e0e0e0;border-radius:8px;font-size:14px;" min="' + tomorrowStr() + '" onchange="loadChangeSlots()">' +
           '</div>' +
           '<div style="margin-bottom:12px;">' +
             '<label style="font-size:13px;font-weight:600;display:block;margin-bottom:4px;">新しい時間</label>' +
             '<select id="changeTimeSelect" style="width:100%;padding:10px;border:1px solid #e0e0e0;border-radius:8px;font-size:14px;">' +
               '<option value="">日付を選択してください</option>' +
             '</select>' +
+            '<div class="slot-note" id="slotNote"></div>' +
           '</div>' +
           '<button class="btn" style="background:var(--brand-blue);color:#fff;" onclick="submitChange()">予約を変更する</button>' +
         '</div>';
@@ -222,25 +268,49 @@
     }
 
     var currentResv = null;
+    var busy = false; // 変更・キャンセルの二重送信を防ぐ
 
+    var slotReqSeq = 0;
     function loadChangeSlots() {
       if (!currentResv) return;
       var date = document.getElementById('changeDateInput').value;
-      if (!date) return;
       var sel = document.getElementById('changeTimeSelect');
+      var note = document.getElementById('slotNote');
+      if (!date) return;
+      var mySeq = ++slotReqSeq; // 日付を続けて変えたとき、古い日付の結果で上書きしない
       sel.innerHTML = '<option value="">読み込み中...</option>';
-
-      gasGet({ action: 'getSlots', date: date, menu: currentResv.menu }, function(err, data) {
-        sel.innerHTML = '<option value="">時間を選択</option>';
-        if (err || !data || !data.slots) return;
-        data.slots.forEach(function(s) {
-          if (s.available) {
-            sel.innerHTML += '<option value="' + s.time + '">' + s.time + ' ◯</option>';
-          }
-        });
-        if (sel.options.length <= 1) {
-          sel.innerHTML = '<option value="">空き枠がありません</option>';
+      sel.disabled = true;
+      note.className = 'slot-note';
+      note.textContent = '';
+      // exclude_token: いまの予約そのものを「埋まっている枠」に数えない（同じ日に時間だけずらせるように）
+      gasGet({ action: 'getSlots', date: date, menu: currentResv.menu, exclude_token: token }, function(err, data) {
+        if (mySeq !== slotReqSeq) return;
+        sel.disabled = false;
+        // 2026-12-04: 以前は理由（休業日・受付前・通信エラー）を出さず、空の選択肢だけが残っていた
+        if (err || !data) {
+          sel.innerHTML = '<option value="">読み込めませんでした</option>';
+          note.className = 'slot-note err';
+          note.textContent = '空き時間を読み込めませんでした。日付をもう一度選び直してください。';
+          return;
         }
+        if (data.error) {
+          sel.innerHTML = '<option value="">選べません</option>';
+          note.className = 'slot-note err';
+          note.textContent = data.error;
+          return;
+        }
+        var opts = '<option value="">時間を選択</option>';
+        var n = 0;
+        (data.slots || []).forEach(function(s) {
+          if (s.available) { opts += '<option value="' + s.time + '">' + s.time + ' ◯</option>'; n++; }
+        });
+        if (n === 0) {
+          sel.innerHTML = '<option value="">空き枠がありません</option>';
+          note.className = 'slot-note err';
+          note.textContent = (data.closed && data.reason) ? 'この日はご予約いただけません（' + data.reason + '）。' : 'この日は空いている時間がありません。別の日をお選びください。';
+          return;
+        }
+        sel.innerHTML = opts;
       });
     }
 
@@ -253,17 +323,23 @@
       if (currentResv.is_recurring) chgMsg += '\n（この回のみの変更です。以降の繰り返しのご予約はそのまま残ります）';
       if (!confirm(chgMsg)) return;
 
-      var btn = document.querySelector('button[onclick="submitChange()"]');
-      if (btn) { btn.disabled = true; btn.textContent = '変更中...'; }
-
+      if (busy) return;
+      busy = true;
+      showBusy('ご予約を変更しています…<br>10〜20秒ほどかかることがあります。<br>画面を閉じずにお待ちください。');
       gasPost({ action: 'changeReservation', token: token, new_date: newDate, new_start_time: newTime }, function(err, data, timedOut) {
-        if (btn) { btn.disabled = false; btn.textContent = '予約を変更する'; }
-        if (timedOut) { alert('通信がタイムアウトしました。変更が完了している場合は確認メールが届いています。メールをご確認のうえ、届いていない場合のみもう一度お試しください。'); return; }
-        if (err || !data) { alert('接続エラーが発生しました。'); return; }
-        if (data.error) { alert(data.error); return; }
-        document.getElementById('content').innerHTML =
-          '<div class="msg msg-success">予約を変更しました。</div>' +
-          '<p style="text-align:center;margin-top:12px;color:var(--gray-600);font-size:14px;">変更確認メールをお送りしました。</p>';
+        busy = false;
+        hideBusy();
+        if (!err && data && data.success) {
+          markMypageDirty();
+          document.getElementById('content').innerHTML = doneHtml('予約を変更しました。', '変更確認メールをお送りしました。');
+          return;
+        }
+        if (!err && data && data.error) { alert(data.error); loadChangeSlots(); return; }
+        // 返事を受け取れなかった＝変更は済んでいる可能性がある。やり直しを勧める前に、いまの状態を見せる
+        markMypageDirty();
+        alert((timedOut ? '通信に時間がかかっています。' : '通信が途切れました。') +
+          '変更が済んでいれば、変更確認のメールが届きます。いまの予約の状態を表示し直します。');
+        retryLoad();
       }, { timeoutMs: 60000, retryMax: 0 });
     }
 
@@ -272,17 +348,22 @@
       if (currentResv && currentResv.is_recurring) cxlMsg += '\n（この回のみのキャンセルです。以降の繰り返しのご予約はそのまま残ります）';
       if (!confirm(cxlMsg)) return;
 
-      var btn = document.querySelector('button[onclick="cancelReservation()"]');
-      if (btn) { btn.disabled = true; btn.textContent = 'キャンセル中...'; }
-
+      if (busy) return;
+      busy = true;
+      showBusy('ご予約をキャンセルしています…<br>10秒ほどかかることがあります。<br>画面を閉じずにお待ちください。');
       gasPost({ action: 'cancelReservation', token: token }, function(err, data, timedOut) {
-        if (btn) { btn.disabled = false; btn.textContent = 'この予約をキャンセル'; }
-        if (timedOut) { alert('通信がタイムアウトしました。キャンセルが完了している場合はキャンセル完了メールが届いています。メールをご確認のうえ、届いていない場合のみもう一度お試しください。'); return; }
-        if (err || !data) { alert('接続エラーが発生しました。'); return; }
-        if (data.error) { alert(data.error); return; }
-        document.getElementById('content').innerHTML =
-          '<div class="msg msg-success">予約をキャンセルしました。</div>' +
-          '<p style="text-align:center;margin-top:12px;color:var(--gray-600);font-size:14px;">またのご利用をお待ちしております。</p>';
+        busy = false;
+        hideBusy();
+        if (!err && data && data.success) {
+          markMypageDirty();
+          document.getElementById('content').innerHTML = doneHtml('予約をキャンセルしました。', 'キャンセル完了のメールをお送りしました。またのご利用をお待ちしております。');
+          return;
+        }
+        if (!err && data && data.error) { alert(data.error); retryLoad(); return; }
+        markMypageDirty();
+        alert((timedOut ? '通信に時間がかかっています。' : '通信が途切れました。') +
+          'キャンセルが済んでいれば、キャンセル完了のメールが届きます。いまの予約の状態を表示し直します。');
+        retryLoad();
       }, { timeoutMs: 60000, retryMax: 0 });
     }
   </script>
