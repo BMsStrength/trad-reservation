@@ -450,6 +450,20 @@
       return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
     }
 
+    // 変更・キャンセルの期限（前日23:59・日本時間）を、表示するたびにこの場で判定する（2026-12-04）。
+    // 🚨 サーバーの can_modify は「取得した時点」の判定。前日に開いたときの一覧を当日に出すと、
+    //    期限を過ぎた予約にもキャンセルボタンが出て、押すとくるくるしたあとに断られていた（神谷様 12/4 17:00）。
+    function canModifyNow(r) {
+      var limit = new Date(r.date + 'T23:59:00+09:00');
+      if (isNaN(limit.getTime())) return false;
+      limit.setDate(limit.getDate() - 1);
+      return Date.now() <= limit.getTime();
+    }
+    function todayJst() {
+      var d = new Date(Date.now() + 9 * 3600 * 1000);
+      return d.toISOString().slice(0, 10);
+    }
+
     function fmtDateJa(dateStr) {
       var d = new Date(dateStr + 'T00:00:00');
       if (isNaN(d.getTime())) return dateStr;
@@ -495,6 +509,7 @@
         html += '<div class="empty">今後のご予約はありません。</div>';
       } else {
         data.upcoming.forEach(function(r, idx) {
+          if (r.date < todayJst()) return; // 前回の一覧（数日前の保存分）に残っている過ぎた予約は出さない
           html += '<div class="resv-item">' +
             '<div class="resv-date">' + fmtDateJa(r.date) + ' ' + esc(r.start_time) + '〜' + esc(r.end_time) +
               (r.is_recurring ? '<span class="badge-recurring">繰り返し</span>' : '') +
@@ -502,7 +517,7 @@
             '<div class="resv-menu">' + esc(r.menu) + '（' + esc(r.duration_min) + '分）</div>';
           if (r.is_calendar) {
             html += '<div class="resv-note">この予約の変更・キャンセルはジムに直接ご連絡ください。</div>';
-          } else if (r.can_modify && r.cancel_token) {
+          } else if (r.can_modify && r.cancel_token && canModifyNow(r)) {
             html += '<div class="resv-actions" data-idx="' + idx + '">' +
               '<button class="btn btn-outline" onclick="goChange(' + idx + ')">日時を変更</button>' +
               '<button class="btn btn-outline-danger" onclick="doCancel(' + idx + ')">キャンセル</button>' +
@@ -590,10 +605,12 @@
     function goChange(idx) {
       var r = currentData.upcoming[idx];
       if (!r || !r.cancel_token) return;
+      if (!canModifyNow(r)) { alert(DEADLINE_MSG); renderMyPage(currentData); return; }
       window.location.href = 'manage.html?token=' + encodeURIComponent(r.cancel_token);
     }
 
     // 操作中フラグ（キャンセル中に裏の読み込みで画面が戻らないようにする）
+    var DEADLINE_MSG = '変更・キャンセルの期限（前日23:59）を過ぎています。ご都合が悪い場合は、ジムに直接ご連絡ください。';
     var actionBusy = false;
     var actionSeq = 0;      // 操作のたびに増える。操作の前に出発した裏の読み込みを見分ける
     var flashMsg = null;    // 一覧の上に1回だけ出すお知らせ
@@ -607,6 +624,7 @@
       if (actionBusy) return;
       var r = currentData.upcoming[idx];
       if (!r || !r.cancel_token) return;
+      if (!canModifyNow(r)) { alert(DEADLINE_MSG); renderMyPage(currentData); return; }
       var label = fmtDateJa(r.date) + ' ' + r.start_time;
       var cancelMsg = label + ' の予約をキャンセルしますか？';
       if (r.is_recurring) cancelMsg += '\n（この回のみのキャンセルです。以降の繰り返しのご予約はそのまま残ります）';
