@@ -1027,13 +1027,33 @@
     // 読み取り（GET）は何度呼んでも結果が変わらないので、返事が届かなかったときは
     // 自動で1回やり直す。ログイン直後のダッシュボード表示が同じ理由で失敗して
     // 「ログインできない」ように見えるのを防ぐ。待ち時間は1回30秒。
+    // ===== 電話番号の先頭0（2026-12-06）=====
+    // スプレッドシートが番号を数値にすると 09012345678 → 9012345678 になる。
+    // 届いたデータの phone / customer_phone を全部整えてから画面に渡す（サーバー側でも直しているが二重の守り）。
+    function fixPhone(v) {
+      if (v === null || v === undefined) return v;
+      var s = String(v).trim();
+      if (/^[1-9]\d{8,9}$/.test(s)) return '0' + s;
+      return s;
+    }
+    function fixPhonesDeep(o, depth) {
+      if (!o || typeof o !== 'object' || (depth || 0) > 6) return o;
+      if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) fixPhonesDeep(o[i], (depth || 0) + 1); return o; }
+      for (var k in o) {
+        if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+        if (k === 'phone' || k === 'customer_phone') o[k] = fixPhone(o[k]);
+        else if (o[k] && typeof o[k] === 'object') fixPhonesDeep(o[k], (depth || 0) + 1);
+      }
+      return o;
+    }
+
     function apiGet(action, extra) {
       return { then: function(handler) {
         (function send() {
           var url = API_BASE + '?action=' + action + '&adminToken=' + adminToken + (extra||'');
           _jsonpRetry(url, function(data) {
             if (data && data.code === 401) { waitReauth(send, handler); return; }
-            handler(data);
+            handler(fixPhonesDeep(data));
           }, 30000, 1);
         })();
         return { catch: function(){} };
@@ -1055,7 +1075,7 @@
         var payload = encodeURIComponent(JSON.stringify(body));
         _jsonp(API_BASE + '?payload=' + payload, function(data) {
           if (data && data.code === 401) { waitReauth(function() { send(handler); }, handler); return; }
-          if (handler) handler(data);
+          if (handler) handler(fixPhonesDeep(data));
         }, timeoutMs);
       };
       return { then: function(handler) {
@@ -1145,8 +1165,8 @@
         var raw = localStorage.getItem(DASH_PREFIX + startDate);
         if (raw === null) return null;
         var obj = JSON.parse(raw);
-        if (Array.isArray(obj)) return obj;          // 旧形式（素の配列）にも対応
-        return (obj && obj.r) ? obj.r : null;        // 新形式 {t, r}
+        if (Array.isArray(obj)) return fixPhonesDeep(obj);          // 旧形式（素の配列）にも対応
+        return (obj && obj.r) ? fixPhonesDeep(obj.r) : null;        // 新形式 {t, r}（電話番号は保存前の古い形でも整える）
       } catch(e) { return null; }
     }
     function dashCacheSet(startDate, resvs) {
