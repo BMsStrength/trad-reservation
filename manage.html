@@ -171,7 +171,7 @@
           return;
         }
         if (data.error) {
-          document.getElementById('content').innerHTML = '<div class="msg msg-error">' + data.error + '</div>';
+          document.getElementById('content').innerHTML = '<div class="msg msg-error">' + esc(data.error) + '</div>';
           return;
         }
         renderReservation(data.reservation);
@@ -218,6 +218,11 @@
       return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
     }
 
+    function esc(s) {
+      return String(s === null || s === undefined ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
     function renderReservation(r) {
       var dateObj = new Date(r.date + 'T00:00:00');
       var dayNames = ['日','月','火','水','木','金','土'];
@@ -229,9 +234,9 @@
 
       var html = '<div class="card">' +
         '<div class="card-title">ご予約内容 <span class="status-badge ' + statusClass + '">' + statusText + '</span></div>' +
-        '<div class="info-row"><div class="info-label">お名前</div><div class="info-value">' + r.customer_name + '</div></div>' +
-        '<div class="info-row"><div class="info-label">メニュー</div><div class="info-value">' + r.menu + '（' + r.duration_min + '分）</div></div>' +
-        '<div class="info-row"><div class="info-label">日時</div><div class="info-value">' + dateStr + ' ' + r.start_time + '〜' + r.end_time + '</div></div>' +
+        '<div class="info-row"><div class="info-label">お名前</div><div class="info-value">' + esc(r.customer_name) + '</div></div>' +
+        '<div class="info-row"><div class="info-label">メニュー</div><div class="info-value">' + esc(r.menu) + '（' + esc(r.duration_min) + '分）</div></div>' +
+        '<div class="info-row"><div class="info-label">日時</div><div class="info-value">' + dateStr + ' ' + esc(r.start_time) + '〜' + esc(r.end_time) + '</div></div>' +
         '</div>';
 
       if (r.can_modify && r.status === 'confirmed') {
