@@ -415,6 +415,11 @@
       margin-bottom: 24px;
     }
 
+    .complete-pay-box { background:#FFF8E1; border:1px solid #FFE082; border-radius:8px; padding:14px 16px; margin:8px 0 12px; font-size:13px; line-height:1.8; color:#5D4037; }
+    .complete-pay-box strong { font-size:14px; color:#3E2723; }
+    .complete-mail-note { font-size:13px; line-height:1.8; color:var(--gray-600); margin:0 0 8px; }
+    .complete-mail-note a { color:#06C755; font-weight:700; }
+
     /* ===== Cart (予約カート) ===== */
     .cart-bar {
       position: fixed; bottom: 0; left: 0; right: 0;
@@ -610,7 +615,7 @@
       <!-- 事前決済のあるメニュー（体験トレーニング）がカートにあるときだけ出す（必須） -->
       <div id="prepayConfirmBox" class="form-group prepay-confirm" style="display:none;">
         <label><input type="checkbox" id="inputPrepayConfirm"> <span>事前決済（<span id="prepayConfirmAmount"></span>円・税込）に同意します</span><span class="required">必須</span></label>
-        <div class="prepay-confirm-note">ご予約後にお送りするメールのリンクから、クレジットカード等でお支払いください。<br>
+        <div class="prepay-confirm-note">ご予約後にお送りするメールのリンクから、クレジットカード等でお支払いください。前日22:00までにお支払いの確認が取れない場合、ご予約は自動でキャンセルとなります（前日22:00を過ぎてからのご予約は、当日ジムでのお支払いも承ります）。<br>
           ※ 銀行振込や店舗での直接のお支払いをご希望の方は、<a href="https://lin.ee/MV85bIb" target="_blank" rel="noopener">公式LINE</a>からご連絡ください。</div>
       </div>
 
@@ -648,9 +653,11 @@
     <div class="step-section" id="step5">
       <div class="complete-icon">✓</div>
       <h2 class="complete-title">ご予約ありがとうございます</h2>
-      <p class="complete-subtitle">確認メールをお送りしました。<br>メールが届かない場合はお問い合わせください。</p>
+      <p class="complete-subtitle" id="completeSubtitle">確認メールをお送りしました。<br>メールが届かない場合はお問い合わせください。</p>
 
       <div id="completeList"></div>
+      <!-- 体験（料金あり）のときだけ中身を入れる：お支払い期限と自動キャンセル・迷惑メールの案内（2026-12-11） -->
+      <div id="completeTrialNote"></div>
 
       <p style="font-size:13px;color:var(--gray-600);text-align:center;margin-top:16px;">
         予約の変更・キャンセルは確認メールに記載のリンクから<br>前日23:59まで可能です。
@@ -1052,6 +1059,42 @@
     function cartHasPairTrial() {
       return cart.some(function(c) { return isPairTrialMenu(c.menu); });
     }
+    // 完了画面：料金のある体験が入っていたら、お支払い期限（前日22:00）と自動キャンセル、迷惑メールの案内を出す（2026-12-11）
+    // 期限を過ぎてから入った予約（前日22時以降）は自動キャンセルしないので、期限の枠は出さず迷惑メールの案内だけ出す
+    function renderCompleteTrialNote(items, now) {
+      now = now || new Date();
+      var sub = document.getElementById('completeSubtitle');
+      var box = document.getElementById('completeTrialNote');
+      var paid = items.filter(function(c) {
+        if (!isTrialMenu(c.menu)) return false;
+        for (var i = 0; i < state.menus.length; i++) {
+          if (state.menus[i].name === c.menu) return !!state.menus[i].price;
+        }
+        return false;
+      });
+      if (!paid.length) {
+        sub.innerHTML = '確認メールをお送りしました。<br>メールが届かない場合はお問い合わせください。';
+        box.innerHTML = '';
+        return;
+      }
+      sub.innerHTML = 'ご予約確認メールをお送りしました。';
+      var seen = {}, lines = [], late = false;
+      paid.forEach(function(c) {
+        if (seen[c.date]) return;
+        seen[c.date] = true;
+        var d = new Date(c.date + 'T00:00:00');
+        d.setDate(d.getDate() - 1);
+        d.setHours(22, 0, 0, 0);
+        if (now.getTime() >= d.getTime()) { late = true; return; } // 期限を過ぎてからの予約＝自動キャンセルの対象外（事前払いでも当日ジムでもよい）
+        lines.push('<strong>お支払い期限: ' + (d.getMonth()+1) + '月' + d.getDate() + '日（' + dayNames[d.getDay()] + '）22:00（ご予約日の前日）</strong>');
+      });
+      box.innerHTML =
+        (lines.length ? '<div class="complete-pay-box">' + lines.join('<br>') + '<br>' +
+          '確認メールに記載のリンクからお支払いください。期限までにお支払いの確認が取れない場合、ご予約は自動でキャンセルとなります。</div>' : '') +
+        (late && !lines.length ? '<div class="complete-pay-box">お支払いは、確認メールに記載のリンクから事前にクレジットカード等で、または当日ジムで承ります。</div>' : '') +
+        '<p class="complete-mail-note">メールが見当たらない場合は、迷惑メールフォルダもご確認ください。それでも届いていない場合は再送いたしますので、' +
+          '<a href="https://lin.ee/MV85bIb" target="_blank" rel="noopener">公式LINE</a>またはお電話（<a href="tel:08069021240" style="color:inherit;font-weight:700;">080-6902-1240</a>）でご連絡ください。</p>';
+    }
     // カート内の事前決済の合計金額（0なら決済なし）
     function cartPrepayTotal() {
       var total = 0;
@@ -1125,7 +1168,7 @@
             '<div class="confirm-row"><div class="confirm-label">お支払い</div><div class="confirm-value"><strong>' +
             formatYen(prepayTotal) + '円（税込）</strong></div></div>' +
             '<div class="confirm-row"><div class="confirm-label">お支払い方法</div><div class="confirm-value">' +
-            'ご予約後にお送りするメールのリンクからお支払いください。<br>※ 銀行振込や店舗での直接のお支払いをご希望の方は、<a href="https://lin.ee/MV85bIb" target="_blank" rel="noopener">公式LINE</a>からご連絡ください。</div></div></div>';
+            'ご予約後にお送りするメールのリンクからお支払いください。前日22:00までにお支払いの確認が取れない場合、ご予約は自動でキャンセルとなります（前日22:00を過ぎてからのご予約は、当日ジムでのお支払いも承ります）。<br>※ 銀行振込や店舗での直接のお支払いをご希望の方は、<a href="https://lin.ee/MV85bIb" target="_blank" rel="noopener">公式LINE</a>からご連絡ください。</div></div></div>';
         }
         document.getElementById('confirmList').innerHTML = html;
         document.getElementById('confirmName').textContent = name;
@@ -1352,6 +1395,7 @@
               (d.getMonth()+1)+'/'+d.getDate()+'('+dayNames[d.getDay()]+') '+item.time+'〜'+minToTime(endMin)+'</div></div></div>';
           });
           document.getElementById('completeList').innerHTML = html;
+          renderCompleteTrialNote(cart);
           // 予約が入った日付の先読みデータは古くなったため破棄（次回表示時に再取得される）
           try {
             cart.forEach(function(it) { for (var mn in slotStore) { if (slotStore[mn].dates) delete slotStore[mn].dates[it.date]; } });
