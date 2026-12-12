@@ -695,7 +695,7 @@
     <div class="modal">
       <div class="modal-title">一括予約作成</div>
       <div class="form-row">
-        <div class="form-group"><label class="form-label">お客様名</label><input class="form-input" id="bName"></div>
+        <div class="form-group"><label class="form-label">お客様名</label><input class="form-input" id="bName" list="customerSuggest" oninput="autoFillCustomer('b')"></div>
       </div>
       <div class="form-row">
         <div class="form-group"><label class="form-label">メール</label><input class="form-input" type="email" id="bEmail"></div>
@@ -734,7 +734,7 @@
       <div class="modal-title">繰り返し予約を登録</div>
       <p style="font-size:12px;color:var(--gray-600);margin-bottom:16px;">登録すると1ヶ月先まで自動で予約が入り、毎日自動延長されます。</p>
       <div class="form-row">
-        <div class="form-group"><label class="form-label">お客様名</label><input class="form-input" id="rName"></div>
+        <div class="form-group"><label class="form-label">お客様名</label><input class="form-input" id="rName" list="customerSuggest" oninput="autoFillCustomer('r')"></div>
       </div>
       <div class="form-row">
         <div class="form-group"><label class="form-label">メール</label><input class="form-input" type="email" id="rEmail"></div>
@@ -989,20 +989,56 @@
       apiGet('adminGetCustomerStats').then(function(data) {
         if (!data.success) return;
         allCustomers = data.customers || [];
+        pairMembers = data.pairs || [];
         var dl = document.getElementById('customerSuggest');
         if (dl) {
-          dl.innerHTML = '';
-          allCustomers.forEach(function(c) {
-            dl.innerHTML += '<option value="' + escapeHtml(c.name) + '">';
+          // いつも2人で来られるペアは「立花幹也/藤原美佳」の形で先頭に出す
+          // （どちらの名前を打っても候補に出る。選ぶと1人目の名前で予約され、カレンダーは2人の予定名になる）
+          var html = '';
+          pairMembers.forEach(function(p) {
+            html += '<option value="' + escapeHtml(p.join('/')) + '">ペア（2人で1つの予定）</option>';
           });
+          allCustomers.forEach(function(c) {
+            html += '<option value="' + escapeHtml(c.name) + '">';
+          });
+          dl.innerHTML = html;
         }
       });
+    }
+    // ===== いつも2人で来られるペア（2026-12-12）=====
+    var pairMembers = [];
+    function normNameForPair(s) {
+      return String(s || '').replace(/[\s\u3000]+/g, '').replace(/様$/, '');
+    }
+    // 「立花幹也/藤原美佳」を選んだら、予約は1人目の名前で入れる（カレンダーはサーバー側で2人の予定名になる）
+    function resolvePairName(v) {
+      var key = normNameForPair(v);
+      for (var i = 0; i < pairMembers.length; i++) {
+        if (normNameForPair(pairMembers[i].join('/')) !== key) continue;
+        // 顧客登録のある方の名前で入れる（メール・電話と名前をそろえるため。どちらも無ければ1人目）
+        for (var j = 0; j < pairMembers[i].length; j++) {
+          var nm = pairMembers[i][j];
+          if (allCustomers.some(function(c) { return normNameForPair(c.name) === normNameForPair(nm); })) return nm;
+        }
+        return pairMembers[i][0];
+      }
+      return v;
     }
     function autoFillCustomer(prefix) {
       var nameInput = document.getElementById(prefix + 'Name');
       if (!nameInput) return;
       var name = nameInput.value.trim();
-      var match = allCustomers.find(function(c) { return c.name === name; });
+      var pairKey = normNameForPair(name);
+      var pair = pairMembers.find(function(p) { return normNameForPair(p.join('/')) === pairKey; });
+      var match = null;
+      if (pair) {
+        // 2人のうち顧客登録のある方のメール・電話を入れる（1人目を優先）
+        for (var pi = 0; pi < pair.length && !match; pi++) {
+          match = allCustomers.find(function(c) { return normNameForPair(c.name) === normNameForPair(pair[pi]); }) || null;
+        }
+      } else {
+        match = allCustomers.find(function(c) { return c.name === name; });
+      }
       if (match) {
         var emailField = document.getElementById(prefix + 'Email');
         var phoneField = document.getElementById(prefix + 'Phone');
@@ -2029,7 +2065,7 @@
       var menuSel = document.getElementById('mMenu');
       var body = {
         action:'adminCreateReservation',
-        customer_name: document.getElementById('mName').value.trim(),
+        customer_name: resolvePairName(document.getElementById('mName').value.trim()),
         customer_email: document.getElementById('mEmail').value.trim(),
         customer_phone: document.getElementById('mPhone').value.trim(),
         menu: menuSel.value,
@@ -2113,7 +2149,7 @@
       for (var i = 0; i < dates.length; i++) {
         if (dates[i].value && times[i].value) {
           reservations.push({
-            customer_name: document.getElementById('bName').value,
+            customer_name: resolvePairName(document.getElementById('bName').value.trim()),
             customer_email: document.getElementById('bEmail').value,
             customer_phone: document.getElementById('bPhone').value,
             menu: document.getElementById('bMenu').value,
@@ -2170,7 +2206,7 @@
     function submitRecurring() {
       var body = {
         action:'adminCreateRecurring',
-        customer_name: document.getElementById('rName').value,
+        customer_name: resolvePairName(document.getElementById('rName').value.trim()),
         customer_email: document.getElementById('rEmail').value,
         customer_phone: document.getElementById('rPhone').value,
         menu: document.getElementById('rMenu').value,
