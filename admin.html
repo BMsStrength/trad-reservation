@@ -2715,7 +2715,7 @@
       showAdmin();
     }
     // 期間限定の体験料金（01_Config.gs の PRICE_CAMPAIGN と同じ内容）。期間中だけメニュー名の金額を差し替える
-    var CAMPAIGN_PRICE = { from: '2027-01-06', until: '2027-01-31', prices: { '体験トレーニング': 500, 'ペア体験トレーニング': 1000 } };
+    var CAMPAIGN_PRICE = { from: '2027-01-01', until: '2027-01-31', prices: { '体験トレーニング': 500, 'ペア体験トレーニング': 1000 } };
     function applyCampaignLabels(now) {
       var d = new Date((now || new Date()).getTime() + 9 * 3600000).toISOString().slice(0, 10); // 日本時間の日付
       if (d < CAMPAIGN_PRICE.from || d > CAMPAIGN_PRICE.until) return;
