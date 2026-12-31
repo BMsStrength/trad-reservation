@@ -893,8 +893,8 @@
         { name: 'パーソナルトレーニング', duration: 60 },
         { name: 'ペアトレーニング', duration: 60 },
         { name: 'メンテナンス', duration: 30, no_tuesday_ladies: true },
-        { name: '体験トレーニング', duration: 90, trial: true, price: 2750 },
-        { name: 'ペア体験トレーニング', duration: 90, trial: true, price: 5500, pair: true }
+        { name: '体験トレーニング', duration: 90, trial: true, price: 2750, campaign: { from: '2027-01-06', until: '2027-01-31', price: 500 } },
+        { name: 'ペア体験トレーニング', duration: 90, trial: true, price: 5500, pair: true, campaign: { from: '2027-01-06', until: '2027-01-31', price: 1000 } }
       ],
       closed_day: 2, buffer_min: 10, daily_max_reservations: 10, bookable_until: null
     };
@@ -915,6 +915,15 @@
         if (m.visible_from && t < m.visible_from) return false;
         if (m.visible_until && t > m.visible_until) return false;
         return true;
+      }).map(function(m) {
+        // 期間限定料金（新年スタートキャンペーン）: お申し込み日＝今日が期間内なら、その料金で案内する
+        var c = m.campaign;
+        if (!c || t < c.from || t > c.until) return m;
+        var o = {};
+        for (var k in m) o[k] = m[k];
+        o.regular_price = m.price;
+        o.price = c.price;
+        return o;
       });
     }
 
@@ -991,7 +1000,8 @@
         var div = document.createElement('div');
         div.className = 'menu-card' + (state.selectedMenu === m.name ? ' selected' : '');
         div.onclick = function() { selectMenu(m.name); };
-        var sub = m.duration + '分' + (m.price ? '／' + formatYen(m.price) + '円（税込・事前決済）' : '');
+        var sub = m.duration + '分' + (m.price ? '／' + formatYen(m.price) + '円（税込・事前決済）' : '') +
+          (m.regular_price ? '　通常' + formatYen(m.regular_price) + '円' : '');
         div.innerHTML = '<div><div class="menu-name">'+m.name+'</div><div class="menu-duration">'+sub+'</div></div>' +
           '<div class="menu-check"><span style="display:'+(state.selectedMenu===m.name?'inline':'none')+'">✓</span></div>';
         div.dataset.menu = m.name;
